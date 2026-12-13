@@ -8,7 +8,6 @@ public abstract class Account {
     private final String owner;
     protected Money balance;
     private final String currency;
-    private boolean blocked;
     private final FeePolicy feePolicy;
     private final Tariff tariff;
     private final ClientStatus status;
@@ -16,6 +15,9 @@ public abstract class Account {
     private final TimeSource timeSource;
     private final RandomSource randomSource;
     private final TransactionRepository transactionRepository;
+
+    private InterestPolicy interestPolicy;
+    private AccountState state;
 
     protected Account(String number, String owner, Money balance,
                       FeePolicy feePolicy, Tariff tariff, ClientStatus status,
@@ -30,7 +32,6 @@ public abstract class Account {
         this.owner = owner;
         this.balance = balance;
         this.currency = balance.getCurrency();
-        this.blocked = false;
         this.feePolicy = feePolicy;
         this.tariff = tariff;
         this.status = status;
@@ -38,14 +39,22 @@ public abstract class Account {
         this.timeSource = timeSource;
         this.randomSource = randomSource;
         this.transactionRepository = transactionRepository;
+
+        this.interestPolicy = new SimpleInterestPolicy();
+        this.state = new OpenedState();
         accountsOpened++;
     }
 
     public abstract Money withdrawLimit();
     protected double maxNegativeBalance() { return 0; }
 
-    public final void deposit(double sum) {
-        if (blocked) throw new IllegalStateException("Счёт заблокирован");
+    public void deposit(double sum) { state.deposit(this, sum); }
+    public void withdraw(double sum) { state.withdraw(this, sum); }
+    public void block() { this.state = state.block(); }
+    public void unblock() { this.state = state.unblock(); }
+    public void close() { this.state = state.close(); }
+
+    public void depositInternal(double sum) {
         if (sum <= 0) throw new IllegalArgumentException("Сумма операции должна быть строго больше нуля");
         Money toAdd = new Money(sum, currency);
         balance = balance.plus(toAdd);
@@ -54,8 +63,7 @@ public abstract class Account {
                 randomSource.generateId(), Transaction.Type.DEPOSIT, toAdd, timeSource.now()));
     }
 
-    public final void withdraw(double sum) {
-        if (blocked) throw new IllegalStateException("Счёт заблокирован");
+    public void withdrawInternal(double sum) {
         if (sum <= 0) throw new IllegalArgumentException("Сумма операции должна быть строго больше нуля");
 
         Money toSub = new Money(sum, currency);
@@ -80,11 +88,22 @@ public abstract class Account {
         }
     }
 
+    public void setInterestPolicy(InterestPolicy interestPolicy) {
+        if (interestPolicy == null) throw new IllegalArgumentException("Стратегия не может быть null");
+        this.interestPolicy = interestPolicy;
+    }
+
+    public double applyInterest(int days) {
+        if (interestPolicy == null) {
+            throw new IllegalStateException("Политика начисления процентов не задана");
+        }
+        double interestAmount = interestPolicy.accrue(balance.getAmount(), days);
+        this.balance = this.balance.plus(new Money(interestAmount, this.balance.getCurrency()));
+        return interestAmount;
+    }
+
     public List<Transaction> getTransactions() { return transactionRepository.findAll(); }
     public Money getBalance() { return balance; }
     public String getNumber() { return number; }
-    public String getCurrency() { return currency; } // <-- Вот он, вернул!
-    public boolean isBlocked() { return blocked; }
-    public void block() { this.blocked = true; }
-    public void unblock() { this.blocked = false; }
+    public String getCurrency() { return currency; }
 }
